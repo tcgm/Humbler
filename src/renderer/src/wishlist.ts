@@ -8,9 +8,11 @@
 //           "LEGO® DC Super-Villains (DELUXE EDITION)" finds "LEGO DC Super-Villains"
 // Keys and products that do carry a Steam app id (older orders) match by id.
 import type { KeyEntry, LibraryIndex, Product, WishlistGame, WishlistProfile } from "@shared/types";
+import { indexForStore, type LibraryTitle, type StoreMatchIndex } from "@shared/store-match";
 import { exactTitle, looseTitle } from "@shared/titles";
 
-export type MatchHow = "appid" | "exact" | "likely";
+/** (tier and reworded: only for bundles on sale, see shared/store-match) */
+export type MatchHow = "appid" | "exact" | "likely" | "tier" | "reworded";
 
 /** What a key means for someone who wants the game. */
 export type KeyUse = "spare-unrevealed" | "spare-revealed" | "redeemed" | "gone";
@@ -47,6 +49,8 @@ export function keyUse(k: KeyEntry): KeyUse {
 export const isSpare = (k: KeyEntry) => keyUse(k).startsWith("spare");
 
 interface OwnIndex {
+  /** to find what's on sale again under another title */
+  store: StoreMatchIndex<LibraryTitle & { m: Omit<OwnedMatch, "how"> }>;
   byAppid: Map<string, OwnedMatch[]>;
   byExact: Map<string, OwnedMatch[]>;
   byLoose: Map<string, OwnedMatch[]>;
@@ -60,7 +64,17 @@ const push = <K, V>(m: Map<K, V[]>, k: K, v: V) => {
 
 /** Everything you own, by Steam app id and by title. */
 export function indexOwned(lib: LibraryIndex): OwnIndex {
-  const idx: OwnIndex = { byAppid: new Map(), byExact: new Map(), byLoose: new Map() };
+  // items without keys (their keys are listed themselves)
+  const products = lib.products.filter((p) => !p.keyCount);
+  const idx: OwnIndex = {
+    byAppid: new Map(),
+    byExact: new Map(),
+    byLoose: new Map(),
+    store: indexForStore([
+      ...lib.keys.map((k) => ({ title: k.name, machineName: k.machineName, bundle: k.bundle, m: { key: k } })),
+      ...products.map((p) => ({ title: p.title, machineName: p.machineName, bundle: p.bundle, m: { product: p } })),
+    ]),
+  };
   const add = (title: string, appid: string | number | null | undefined, m: Omit<OwnedMatch, "how">) => {
     if (appid) push(idx.byAppid, String(appid), m as OwnedMatch);
     const e = exactTitle(title);
@@ -69,8 +83,7 @@ export function indexOwned(lib: LibraryIndex): OwnIndex {
     if (l) push(idx.byLoose, l, m as OwnedMatch);
   };
   for (const k of lib.keys) add(k.name, k.steamAppId, { key: k });
-  // items without keys (their keys are listed above)
-  for (const p of lib.products) if (!p.keyCount) add(p.title, p.steamAppId, { product: p });
+  for (const p of products) add(p.title, p.steamAppId, { product: p });
   return idx;
 }
 

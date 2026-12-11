@@ -448,6 +448,15 @@ function WishButton({ title }: { title: string }) {
   );
 }
 
+/** Why a library item counts as this one, when it isn't called the same. */
+function matchNote(m: ItemInfo["humble"][number]): string {
+  const it = m.key?.name ?? m.product?.title;
+  if (m.how === "likely") return "\nLikely the same (the titles differ only by edition words)";
+  if (m.how === "tier") return `\nCovered by your key "${it}"`;
+  if (m.how === "reworded") return `\nLikely the same, as "${it}" (worded differently)`;
+  return "";
+}
+
 function Item({ i }: { i: ItemInfo }) {
   const { openBundle, openWishlist, steam } = useStore();
   const it = i.item;
@@ -469,11 +478,11 @@ function Item({ i }: { i: ItemInfo }) {
           {first && (
             <a
               className="mark owned"
-              title={`${humbleText}${first.how === "likely" ? "\nLikely the same (the titles differ only by edition words)" : ""}${i.humble.length > 1 ? `\n(${i.humble.length} matches in your library)` : ""}\nClick to open that bundle`}
+              title={`${humbleText}${matchNote(first)}${i.humble.length > 1 ? `\n(${i.humble.length} matches in your library)` : ""}\nClick to open that bundle`}
               onClick={() => openBundle((first.key || first.product)!.gamekey)}
             >
-              ✓ {first.how === "likely" ? "~" : ""}
-              {first.key ? (use === "redeemed" ? "redeemed key" : use?.startsWith("spare") ? "spare key" : "key") : "in your library"}
+              ✓ {first.how === "likely" || first.how === "reworded" ? "~" : ""}
+              {first.how === "tier" ? "in your tier key" : first.key ? (use === "redeemed" ? "redeemed key" : use?.startsWith("spare") ? "spare key" : "key") : "in your library"}
             </a>
           )}
           {i.wanted.map((w) => (

@@ -1,13 +1,19 @@
-// Selecting keys and revealing them in bulk, wherever keys are listed (the
-// Keys tab, a bundle page, a Choice month). Revealing claims a key to your
+// Selecting keys, to reveal them or mark them as redeemed in bulk, wherever
+// keys are listed (the Keys tab, a bundle page, a Choice month). Revealing claims a key to your
 // account (it can't be gifted afterwards), so it always takes two clicks.
 import { useState, type Dispatch, type SetStateAction } from "react";
 import type { KeyEntry } from "@shared/types";
 import { useStore } from "../store";
+import { platformOf } from "../util";
 import { ArmButton } from "./ui";
 
 /** can be revealed now: unrevealed, and not before Humble's release date for it */
 export const canReveal = (k: KeyEntry) => k.status === "unused" && !(k.availableFrom && Date.parse(k.availableFrom) > Date.now());
+
+/** revealed, with no record yet that it was redeemed */
+const canMark = (k: KeyEntry) => k.status === "revealed" && !k.platformRedeemed && !k.autoRedeemed;
+/** you recorded it as redeemed (not Humble, which can't be undone here) */
+const isMarked = (k: KeyEntry) => k.status === "revealed" && !!k.platformRedeemed && !k.platformRedeemed.auto;
 
 export type Selection = [Set<string>, Dispatch<SetStateAction<Set<string>>>];
 
@@ -21,7 +27,7 @@ export function KeyCheck({ k, sel: [sel, setSel], title }: { k: KeyEntry; sel: S
     <input
       type="checkbox"
       className="key-check"
-      title={title ?? (canReveal(k) ? "Select for Reveal selected" : "Select")}
+      title={title ?? (canReveal(k) ? "Select for Reveal selected" : canMark(k) ? "Select for Mark as redeemed" : "Select")}
       checked={sel.has(k.id)}
       onChange={(e) =>
         setSel((s) => {
@@ -35,7 +41,38 @@ export function KeyCheck({ k, sel: [sel, setSel], title }: { k: KeyEntry; sel: S
   );
 }
 
-/** "Select all · Select unrevealed · Clear" and the two-click Reveal selected (N) button, for `keys` (the ones in view).
+/** "Mark as redeemed (N)" for the selected keys. When they're all marked already it takes the marks off (two clicks:
+ *  their dates go with them). Marking leaves just the newly marked keys selected, so that undoes exactly what it did. */
+function MarkSelected({ keys, sel: [sel, setSel] }: { keys: KeyEntry[]; sel: Selection }) {
+  const { setRedeemed } = useStore();
+  const picked = keys.filter((k) => sel.has(k.id));
+  const todo = picked.filter(canMark);
+  const marked = picked.filter(isMarked);
+  if (!todo.length && marked.length)
+    return (
+      <ArmButton className="hb-btn ghost" title="Take the redeemed mark off the selected keys" armedText={`Unmark ${marked.length}? Click again`} onFire={() => setRedeemed(marked, false)}>
+        {`Mark as not redeemed (${marked.length})`}
+      </ArmButton>
+    );
+  return (
+    <button
+      className="hb-btn ghost"
+      disabled={!todo.length}
+      title={todo.length ? "Record that you've activated the selected keys yourself (the revealed ones not marked yet)" : "Select revealed keys you've activated yourself, to record it"}
+      onClick={async () => {
+        await setRedeemed(
+          todo.map((k) => ({ id: k.id, platform: platformOf(k).name || null })),
+          true,
+        );
+        setSel(new Set(todo.map((k) => k.id)));
+      }}
+    >
+      {`Mark as redeemed${todo.length ? ` (${todo.length})` : ""}`}
+    </button>
+  );
+}
+
+/** "Select all · Select unrevealed · Clear", Mark as redeemed (N) and the two-click Reveal selected (N) button, for `keys` (the ones in view).
  *  The selection also feeds Export (see selectedOr). */
 export function RevealSelected({ keys, sel: [sel, setSel], selectLinks = true }: { keys: KeyEntry[]; sel: Selection; selectLinks?: boolean }) {
   const { busy, revealKeys, revealing } = useStore();
@@ -48,7 +85,7 @@ export function RevealSelected({ keys, sel: [sel, setSel], selectLinks = true }:
       {selectLinks && keys.length > 0 && (
         <>
           {selectedHere < keys.length && (
-            <a title="Select every key here (for Export, or Reveal selected)" onClick={() => only(keys)}>
+            <a title="Select every key here (for Mark as redeemed, Export or Reveal selected)" onClick={() => only(keys)}>
               Select all ({keys.length})
             </a>
           )}
@@ -64,6 +101,7 @@ export function RevealSelected({ keys, sel: [sel, setSel], selectLinks = true }:
           )}
         </>
       )}
+      <MarkSelected keys={keys} sel={[sel, setSel]} />
       <ArmButton
         className="hb-btn"
         disabled={!revealable.length || busy}

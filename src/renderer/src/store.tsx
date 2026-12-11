@@ -80,7 +80,7 @@ interface Store {
   beginRedeem(k: KeyEntry, platformName: string, url: string): void;
   redeemQuestion: PendingRedeem | null;
   answerRedeem(redeemed: boolean): void;
-  setRedeemed(id: string, redeemed: boolean, platform?: string | null): Promise<void>;
+  setRedeemed(keys: { id: string; platform?: string | null }[], redeemed: boolean): Promise<void>;
 
   /** Reveal keys (in order, one at a time); while it runs, `revealing` lists the ones not done yet. */
   revealKeys(ids: string[]): Promise<RevealResult>;
@@ -346,7 +346,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const p = pendingRedeem.current;
       pendingRedeem.current = null;
       setRedeemQuestion(null);
-      if (p && redeemed) void store.setRedeemed(p.id, true, p.platform);
+      if (p && redeemed) void store.setRedeemed([p], true);
     },
     revealing,
     revealKeys: async (ids) => {
@@ -357,9 +357,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setRevealing((r) => r.filter((id) => !ids.includes(id)));
       }
     },
-    setRedeemed: async (id, redeemed, platform) => {
-      const rec = await api.markRedeemed(id, redeemed, platform);
-      setLib((l) => ({ ...l, keys: l.keys.map((k) => (k.id === id ? { ...k, platformRedeemed: redeemed ? rec : null } : k)) }));
+    setRedeemed: async (keys, redeemed) => {
+      const now = await api.markRedeemed(
+        keys.map(({ id, platform }) => ({ id, platform })),
+        redeemed,
+      );
+      setLib((l) => ({ ...l, keys: l.keys.map((k) => (k.id in now ? { ...k, platformRedeemed: now[k.id] } : k)) }));
     },
   };
 

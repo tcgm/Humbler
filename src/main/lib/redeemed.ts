@@ -28,11 +28,15 @@ function save(map: RedeemedMap): void {
   fs.renameSync(tmp, REDEEMED_PATH);
 }
 
-// redeemed = true records it; false removes it (undo / "not yet").
-export function mark(id: string, { redeemed, platform }: { redeemed: boolean; platform?: string | null }): PlatformRedeemed | null {
+// redeemed = true records it for each key; false removes it (undo / "not
+// yet"). Returns the whole record.
+export function mark(keys: { id: string; platform?: string | null }[], redeemed: boolean): RedeemedMap {
   const map = load();
-  if (redeemed) map[id] = { at: new Date().toISOString(), platform: platform || null };
-  else delete map[id];
+  const at = new Date().toISOString();
+  for (const { id, platform } of keys) {
+    if (redeemed) map[id] = { at, platform: platform || null };
+    else delete map[id];
+  }
   save(map);
-  return map[id] || null;
+  return map;
 }

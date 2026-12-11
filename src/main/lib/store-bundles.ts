@@ -8,10 +8,13 @@
 //   /bundles:              feedItems[] { id, slug, url, title, category, thumbnail, endDate, displayPrice, itemsCount, ... }
 //                          (includedItemTitles stops at 11, so it isn't the whole bundle)
 //   /games|books|software/<slug>: bundlePage { tiers[] { price, totalMsrpValue, redeemableItems[] { sku, outOfKeys },
-//                          bundleItems[] { id, title, deliveryMethods, platforms, msrp, thumbnailImageUrl, steamRating, tpkdSkus } } }
-//                          A tier lists only what it adds: items from lower tiers are null there.
+//                          bundleItems[] { id, key, title, deliveryMethods, platforms, msrp, thumbnailImageUrl, steamRating,
+//                          steamAppId, developers[] { name }, tpkdSkus } } }
+//                          Tiers come in any order, and each lists everything in it: an item in several
+//                          tiers is sent once and referenced from the others (rsc.ts follows those).
+//                          tpkdSkus are the machine names the items get in your library.
 //
-// data/store-bundles.json: { fetchedAt, error, bundles: StoreBundle[], known: [bundle id...],
+// data/store-bundles.json: { format, fetchedAt, error, bundles: StoreBundle[], known: [bundle id...],
 //   watched: { "<bundle id>": { title, url, endDate, addedAt, notified: ["24h", ...] } } }
 //   watchedGames: { "<exact title>": { title, addedAt, seenIn: [bundle id...] } } }
 // `known` is every bundle seen so far (so a new one can be announced once);
@@ -30,6 +33,7 @@ import type { OkResult, StoreBundle, StoreInfo, StoreItem, StoreTier } from "../
 const STORE_PATH = path.join(DATA_DIR, "store-bundles.json");
 const BASE = "https://www.humblebundle.com";
 const PAGE_MAX_AGE_MS = 24 * 3600_000; // tiers and sold-out keys can change during a bundle
+const FORMAT = 2; // bundle pages read by an older format are read again (2: tiers by price, machine names, Steam app ids)
 const STALE_MS = 12 * 3600_000; // refreshed at startup when older than this
 
 export interface WatchEntry {
@@ -49,6 +53,7 @@ export interface WatchedGame {
 }
 
 interface StoreFile {
+  format: number;
   watchedGames: Record<string, WatchedGame>;
   fetchedAt: string | null;
   error: string | null;
@@ -66,17 +71,20 @@ export interface StoreChanges {
 function loadFile(): StoreFile {
   try {
     const d = JSON.parse(fs.readFileSync(STORE_PATH, "utf8"));
+    const bundles: StoreBundle[] = Array.isArray(d.bundles) ? d.bundles : [];
+    if (d.format !== FORMAT) for (const b of bundles) b.fetchedAt = null; // shown as they are until read again
     return {
+      format: FORMAT,
       fetchedAt: d.fetchedAt ?? null,
       error: d.error ?? null,
-      bundles: Array.isArray(d.bundles) ? d.bundles : [],
+      bundles,
       // first run with this field: what's on sale now isn't "new"
-      known: Array.isArray(d.known) ? d.known : Array.isArray(d.bundles) ? d.bundles.map((b: StoreBundle) => b.id) : [],
+      known: Array.isArray(d.known) ? d.known : bundles.map((b) => b.id),
       watched: d.watched && typeof d.watched === "object" ? d.watched : {},
       watchedGames: d.watchedGames && typeof d.watchedGames === "object" ? d.watchedGames : {},
     };
   } catch {
-    return { fetchedAt: null, error: null, bundles: [], known: [], watched: {}, watchedGames: {} };
+    return { format: FORMAT, fetchedAt: null, error: null, bundles: [], known: [], watched: {}, watchedGames: {} };
   }
 }
 
@@ -141,11 +149,13 @@ export function parseBundlePage(html: string): Pick<StoreBundle, "tiers" | "item
   const tiers: StoreTier[] = [];
   const items: StoreItem[] = [];
   const seen = new Set<string>();
-  bp.tiers.forEach((t: any, ti: number) => {
+  // cheapest first, so each item belongs to the first tier that has it
+  const price = (t: any): number => num(t?.price?.amount) ?? Infinity;
+  [...bp.tiers].sort((a: any, b: any) => (price(a) === price(b) ? 0 : price(a) - price(b))).forEach((t: any, ti: number) => {
     tiers.push({ price: num(t?.price?.amount), currency: str(t?.price?.currencyCode), msrpTotal: num(t?.totalMsrpValue?.amount) });
     const out = new Set((Array.isArray(t?.redeemableItems) ? t.redeemableItems : []).filter((r: any) => r?.outOfKeys).map((r: any) => r.sku));
     for (const it of Array.isArray(t?.bundleItems) ? t.bundleItems : []) {
-      if (!it || !str(it.title)) continue; // null: an item from a lower tier
+      if (!it || !str(it.title)) continue;
       const id = str(it.id) || it.title;
       if (seen.has(id)) continue;
       seen.add(id);
@@ -159,10 +169,20 @@ export function parseBundlePage(html: string): Pick<StoreBundle, "tiers" | "item
         image: str(it.thumbnailImageUrl),
         steamRating: num(it.steamRating),
         outOfKeys: strs(it.tpkdSkus).some((s) => out.has(s)) || undefined,
+        machineName: str(it.key),
+        skus: strs(it.tpkdSkus),
+        steamAppId: Number(it.steamAppId) || null,
+        maker: str(it.developers?.[0]?.name) || str(it.publishers?.[0]?.name),
       });
     }
   });
   return { tiers, items, startDate: str(bp.startDate), keyExpiration: str(bp.keyExpirationDate) };
+}
+
+/** "From": the cheapest tier. (The list gives the price of whichever tier Humble put first.) */
+function fromPrice(b: Pick<StoreBundle, "price" | "tiers">): StoreBundle["price"] {
+  const t = b.tiers.find((x) => x.price != null);
+  return t ? { amount: t.price!, currency: t.currency } : b.price;
 }
 
 export class StoreBundles {
@@ -272,7 +292,7 @@ export class StoreBundles {
       // keep what's known about each bundle's contents; bundles that ended drop out
       this.data.bundles = feed.map((f) => {
         const o = old.get(f.id);
-        return o ? { ...f, tiers: o.tiers, items: o.items, fetchedAt: o.fetchedAt, error: o.error, startDate: o.startDate, keyExpiration: o.keyExpiration } : f;
+        return o ? { ...f, price: fromPrice({ price: f.price, tiers: o.tiers }), tiers: o.tiers, items: o.items, fetchedAt: o.fetchedAt, error: o.error, startDate: o.startDate, keyExpiration: o.keyExpiration } : f;
       });
       this.data.fetchedAt = new Date().toISOString();
       this.data.error = null;
@@ -285,7 +305,7 @@ export class StoreBundles {
         try {
           const page = parseBundlePage(await this.get(b.url));
           if (!page) throw new Error("no bundle data on its page");
-          Object.assign(b, page, { fetchedAt: new Date().toISOString(), error: null });
+          Object.assign(b, page, { price: fromPrice({ price: b.price, tiers: page.tiers }), fetchedAt: new Date().toISOString(), error: null });
         } catch (err) {
           failed += 1;
           b.error = errMsg(err);
@@ -331,9 +351,9 @@ export class StoreBundles {
   /** At startup: refresh when stale, or when a refresh was cut short (bundle pages not read yet). */
   async refreshIfStale(): Promise<void> {
     const at = this.data.fetchedAt ? Date.parse(this.data.fetchedAt) : 0;
-    const unread = this.data.bundles.filter((b) => !b.items).length;
+    const unread = this.data.bundles.filter((b) => !b.items || !b.fetchedAt).length;
     if (Date.now() - at > STALE_MS || unread) {
-      if (unread && Date.now() - at <= STALE_MS) this.opts.log(`On sale: ${unread} bundle page(s) not read yet (the last refresh was cut short); reading them now.`);
+      if (unread && Date.now() - at <= STALE_MS) this.opts.log(`On sale: ${unread} bundle page(s) not read yet (the last refresh was cut short, or Humbler reads more from them now); reading them now.`);
       await this.refresh();
     }
   }

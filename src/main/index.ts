@@ -470,37 +470,36 @@ async function callLibraryAction(action: Action, page: number, limit: number, re
 }
 
 // Humble deployed a new build and the library action's id changed. Find the
-// new one: wait briefly in case the library page calls it itself, then scan
-// the page's scripts for server actions and try the ones named like a
-// library listing (only those: other actions may change things).
+// new one: scan the current library page's scripts for server actions and try
+// the ones named like a library listing (only those: other actions may change
+// things).
 const LIBRARY_ACTION_FN = "filterUserLibrary"; // its function name in the site's code (stable across deploys)
 const LIBRARY_ACTION_NAME = /librar|search|list|filter|query/i;
 const MUTATION_NAME = /pay|redeem|record|gift|claim|purchase|cancel|delete|remove|update|^set|create|refresh|save|submit|send|subscribe|reveal|action$/i;
 
-async function relearnLibraryAction(staleId: string | null): Promise<Action | null> {
-  if (staleId) actionRegistry.forget(staleId);
-  log("  Humble has updated its site; looking up the library action's new id…");
+/** The server actions a page's scripts reference. The page is fetched in the
+ *  background, so these are the current build's: the pane may have been open
+ *  since an older one, so what it has loaded is only looked at when the page
+ *  doesn't have the action that's wanted. */
+async function scanActions(pageUrl: string | null, wanted: string): Promise<{ id: string; name: string | null }[]> {
   const wc = hv();
-  if (!new URL(wc.getURL() || "about:blank").pathname.startsWith("/home/library") || wc.isLoading()) {
-    await new Promise<void>((resolve) => {
-      const t = setTimeout(resolve, 30000);
-      wc.once("did-finish-load", () => {
-        clearTimeout(t);
-        resolve();
-      });
-      void wc.loadURL(`${BASE}/home/library`);
-    });
-  }
-  const fresh = () => actionRegistry.find(libraryV2.LIBRARY_ACTION_ARGS, /^\/home\/library/);
-  for (let i = 0; i < 6 && !fresh(); i++) await new Promise((r) => setTimeout(r, 500));
-  if (fresh()) return fresh();
-
   let found: { id: string; name: string | null }[] = [];
   try {
-    found = await wc.executeJavaScript(SCAN_ACTIONS_SCRIPT);
+    if (pageUrl) found = await wc.executeJavaScript(scanActionsOfPageScript(pageUrl));
+    if (!found.some((a) => a.name === wanted)) found = [...found, ...(await wc.executeJavaScript(SCAN_ACTIONS_SCRIPT))];
   } catch (err) {
     log(`  Couldn't scan the site's scripts: ${errMsg(err)}`);
   }
+  return found.filter((a) => !actionRegistry.isRetired(a.id));
+}
+
+async function relearnLibraryAction(staleId: string | null): Promise<Action | null> {
+  if (staleId) actionRegistry.retire(staleId);
+  log(staleId ? "  Humble has updated its site; looking up the library action's new id…" : "  Looking up how Humble's library page loads your items…");
+  await ensureHumblePageLoaded();
+  const fresh = () => actionRegistry.find(libraryV2.LIBRARY_ACTION_ARGS, /^\/home\/library/);
+  if (fresh()) return fresh(); // learned meanwhile (the page called it, or another request looked it up)
+  const found = await scanActions(`${BASE}/home/library`, LIBRARY_ACTION_FN);
   const named = found.filter((a) => a.name);
   log(`  Site scripts reference ${found.length} server actions${named.length ? ` (${named.map((a) => a.name).join(", ").slice(0, 300)})` : ""}.`);
   const rank = (n: string) => (n === LIBRARY_ACTION_FN ? 0 : /librar/i.test(n) ? 1 : 2);
@@ -530,7 +529,7 @@ async function relearnLibraryAction(staleId: string | null): Promise<Action | nu
 /** Find a server action by its function name: from the registry, else by
  *  scanning the scripts of a page that uses it (opened in the pane). */
 async function actionByName(name: string, pageUrl: string | null, staleId?: string): Promise<Action | null> {
-  if (staleId) actionRegistry.forget(staleId);
+  if (staleId) actionRegistry.retire(staleId);
   const known = actionRegistry.findByName(name);
   if (known) return known;
   // Never navigate the pane (that's yours): scan the scripts of the page
@@ -538,12 +537,7 @@ async function actionByName(name: string, pageUrl: string | null, staleId?: stri
   // pane has loaded already.
   await ensureHumblePageLoaded();
   const wc = hv();
-  let found: { id: string; name: string | null }[] = [];
-  try {
-    found = [...(pageUrl ? await wc.executeJavaScript(scanActionsOfPageScript(pageUrl)) : []), ...(await wc.executeJavaScript(SCAN_ACTIONS_SCRIPT))];
-  } catch (err) {
-    log(`  Couldn't scan the site's scripts: ${errMsg(err)}`);
-  }
+  const found = await scanActions(pageUrl, name);
   // Learn every named action seen (names and ids only), for next time.
   for (const a of found) {
     if (!a.name) continue;
@@ -561,6 +555,8 @@ async function actionByName(name: string, pageUrl: string | null, staleId?: stri
  *  place). `itemId` is the library item it belongs to: the request is posted
  *  from that item's own page, as the site's Download button does. */
 async function fetchDownloadLinks(ent: RawItem, pageUrl?: string, itemId?: string): Promise<boolean> {
+  // the action's code loads on item pages
+  if (!pageUrl && itemId) pageUrl = `${BASE}/home/library/content/${encodeURIComponent(itemId)}`;
   let action = await actionByName(libraryV2.SIGNED_URLS_ACTION, pageUrl || null);
   if (!action) throw new Error(`couldn't find Humble's ${libraryV2.SIGNED_URLS_ACTION} action`);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -665,6 +661,8 @@ async function syncFileLists({ full }: { full: boolean }) {
   for (const it of cache.items) {
     for (const ent of it.entitlements?.downloads || []) {
       if (!full && Array.isArray(ent.downloads) && ent.downloadsFetchedAt) continue;
+      // Humble answered for its links too, with no files (coupons, subscriptions...): only a full refresh asks again
+      if (!full && ent.signedUrls && !ent.signedUrlsError && !libraryV2.structsFromSignedUrls(ent.signedUrls).length) continue;
       const pe = it.productEntitlementId || it.id;
       byPurchase.set(pe, [...(byPurchase.get(pe) || []), ent]);
     }
@@ -792,7 +790,7 @@ async function syncDownloadLinks({ full }: { full: boolean }) {
 
 /** Run `fn` with the library action, relearning it once if Humble redeployed. */
 async function withLibraryAction<T>(fn: (a: Action) => Promise<T>): Promise<T> {
-  const action = actionRegistry.find(libraryV2.LIBRARY_ACTION_ARGS, /^\/home\/library/);
+  const action = actionRegistry.find(libraryV2.LIBRARY_ACTION_ARGS, /^\/home\/library/) ?? (await relearnLibraryAction(null));
   if (!action) throw new Error("library action unknown (open your library once)");
   try {
     return await fn(action);
@@ -806,12 +804,6 @@ async function withLibraryAction<T>(fn: (a: Action) => Promise<T>): Promise<T> {
 
 async function syncLibrary({ full, focus }: { full: boolean; focus?: string[] }): Promise<InvokeChannels["library:sync"][1]> {
   if (busy) return { ok: false, reason: `busy (${busy})` };
-  let action = actionRegistry.find(libraryV2.LIBRARY_ACTION_ARGS, /^\/home\/library/);
-  if (!action) {
-    log("Sync: Humbler hasn't yet seen how Humble's new library page loads your items.");
-    log("  Open your library on the right (Humble library link above), let it load, then Sync again.");
-    return { ok: false, reason: "action-unknown" };
-  }
   busy = "sync";
   void pushStatus();
   try {
@@ -821,6 +813,8 @@ async function syncLibrary({ full, focus }: { full: boolean; focus?: string[] })
       log("Not logged in. Log in on the right, then sync again.");
       return { ok: false, reason: "not-logged-in" };
     }
+    let action = actionRegistry.find(libraryV2.LIBRARY_ACTION_ARGS, /^\/home\/library/) ?? (await relearnLibraryAction(null));
+    if (!action) return { ok: false, reason: "action-unknown" };
     // What you're looking at first (before the cache below is read, so the pass keeps it).
     if (focus?.length) await refreshPurchases(focus);
     const cache = libraryV2.loadCache();
@@ -2134,6 +2128,11 @@ const monitor = new Monitor({
   icon: ICON_PATH,
   settings: () => ({ notifyNew: settings.notifyNew, notifyWatched: settings.notifyWatched }),
   ownedTitles: () => [...index.keys.map((k) => k.name), ...index.products.map((p) => p.title), ...steamAccount.view().apps.flatMap((a) => (a.name ? [a.name] : []))],
+  library: () => [
+    ...index.keys.map((k) => ({ title: k.name, machineName: k.machineName, bundle: k.bundle })),
+    ...index.products.map((p) => ({ title: p.title, machineName: p.machineName, bundle: p.bundle })),
+  ],
+  ownedApps: () => steamAccount.view().apps.map((a) => a.appid),
   wishlists: () => {
     const acct = steamAccount.view();
     const lists = wishlists.view().map((p) => ({ name: p.steamId === acct.steamId ? "you" : p.name, mine: p.steamId === acct.steamId, titles: p.games.flatMap((g) => (g.name ? [g.name] : [])) }));
@@ -2200,12 +2199,19 @@ function applyMonitorMode() {
     }
   }
 }
-handle("redeem:mark", ({ id, redeemed, platform }) => {
-  const key = index.keys.find((k) => k.id === id);
-  if (!key) return null;
-  key.platformRedeemed = redeemedStore.mark(id, { redeemed: !!redeemed, platform: platform ?? null }) || key.autoRedeemed || null;
-  log(`${key.name}: ${redeemed ? `marked as redeemed on ${platform || "its platform"}` : "marked as not redeemed"}.`);
-  return key.platformRedeemed;
+handle("redeem:mark", ({ keys, redeemed }) => {
+  const known = new Map(index.keys.map((k) => [k.id, k]));
+  const marks = keys.filter((m) => known.has(m.id));
+  const out: InvokeChannels["redeem:mark"][1] = {};
+  if (!marks.length) return out;
+  const map = redeemedStore.mark(marks, redeemed);
+  for (const { id } of marks) {
+    const key = known.get(id)!;
+    key.platformRedeemed = out[id] = map[id] || key.autoRedeemed || null;
+  }
+  const what = marks.length === 1 ? known.get(marks[0].id)!.name : `${marks.length} keys`;
+  log(`${what}: ${redeemed ? `marked as redeemed on ${(marks.length === 1 && marks[0].platform) || `${marks.length === 1 ? "its" : "their"} platform`}` : "marked as not redeemed"}.`);
+  return out;
 });
 
 // ---- lifecycle ----------------------------------------------------------

@@ -42,7 +42,7 @@ export interface InvokeChannels {
   "update:check": [[], void];
   "keys:open-on-humble": [[string], void];
   "clipboard:write": [[string], void];
-  "redeem:mark": [[{ id: string; redeemed: boolean; platform?: string | null }], PlatformRedeemed | null];
+  "redeem:mark": [[{ keys: { id: string; platform?: string | null }[]; redeemed: boolean }], Record<string, PlatformRedeemed | null>];
   "orders:get": [[], { orders: Order[]; totalDocs: number | null }];
   "choice:get": [[], ChoiceMonth[]];
   "folders:get": [[], FoldersInfo];
@@ -121,7 +121,8 @@ export interface HumblerApi {
   /** Open a new-site key on Humble to reveal it there; Humbler watches for the reveal. */
   revealOnHumble(keyId: string): Promise<void>;
   copy(text: string): Promise<void>;
-  markRedeemed(id: string, redeemed: boolean, platform?: string | null): Promise<PlatformRedeemed | null>;
+  /** record keys as redeemed on their platform (or not); returns each key's new state, by id */
+  markRedeemed(keys: { id: string; platform?: string | null }[], redeemed: boolean): Promise<Record<string, PlatformRedeemed | null>>;
   getOrders(): Promise<InvokeChannels["orders:get"][1]>;
   getChoice(): Promise<ChoiceMonth[]>;
   getFolders(): Promise<FoldersInfo>;

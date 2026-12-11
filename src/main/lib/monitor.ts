@@ -9,6 +9,7 @@
 // Clicking a notification opens the bundle in Humbler.
 import { Notification } from "electron";
 import { exactTitle, looseTitle } from "../../shared/titles";
+import { indexForStore, matchStoreItem, type LibraryTitle } from "../../shared/store-match";
 import type { StoreBundle } from "../../shared/types";
 import type { StoreBundles, StoreChanges } from "./store-bundles";
 
@@ -37,6 +38,10 @@ export interface MonitorDeps {
   settings: () => { notifyNew: NotifyNew; notifyWatched: boolean };
   /** titles you have: Humble library and Steam account */
   ownedTitles: () => string[];
+  /** your Humble library, to find what's sold again under another title */
+  library: () => LibraryTitle[];
+  /** Steam app ids on your Steam account */
+  ownedApps: () => number[];
   wishlists: () => Wishers[];
   /** show Humbler on this On Sale bundle */
   open: (bundleId: string) => void;
@@ -108,18 +113,20 @@ export class Monitor {
       if (l) ownedLoose.add(l);
     }
     const lists = this.d.wishlists().map((w) => ({ ...w, exact: new Set(w.titles.map(exactTitle)), loose: new Set(w.titles.map(looseTitle).filter(Boolean)) }));
-    const titles = b.items ? b.items.map((i) => i.title) : b.preview;
+    const items = b.items ? b.items.map((item) => ({ title: item.title, item })) : b.preview.map((title) => ({ title, item: null }));
+    const library = indexForStore(b.items ? this.d.library() : []);
+    const apps = new Set(this.d.ownedApps());
     const wished: { title: string; who: string[] }[] = [];
     let fresh = 0;
-    for (const t of titles) {
+    for (const { title: t, item } of items) {
       const e = exactTitle(t);
       const l = looseTitle(t);
-      const have = owned.has(e) || (!!l && ownedLoose.has(l));
+      const have = owned.has(e) || (!!l && ownedLoose.has(l)) || (!!item && ((!!item.steamAppId && apps.has(item.steamAppId)) || matchStoreItem(item, b.title, library).length > 0));
       if (!have) fresh += 1;
       const who = lists.filter((w) => w.exact.has(e) || (!!l && w.loose.has(l))).map((w) => w.name);
       if (who.length && !have) wished.push({ title: t, who });
     }
-    return { wished, fresh, total: b.items ? b.items.length : (b.itemsCount ?? titles.length) };
+    return { wished, fresh, total: b.items ? b.items.length : (b.itemsCount ?? items.length) };
   }
 
   /** After a refresh: new bundles, and watched bundles that added items. */

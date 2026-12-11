@@ -65,9 +65,11 @@ export function indexSteam(apps: SteamAccountInfo["apps"] | undefined): SteamInd
   return idx;
 }
 
-/** Is a game (or DLC) of this title on your account? */
-export function onAccountByTitle(title: string, idx: SteamIndex): OnAccount | null {
+/** Is this game (or DLC) on your account? By its Steam app id when that's known, else by title. */
+export function onAccountByTitle(title: string, idx: SteamIndex, appid?: number | null): OnAccount | null {
   if (!idx.size) return null;
+  const byId = appid ? idx.byAppid.get(appid) : undefined;
+  if (byId) return { app: byId, how: "appid" };
   const e = idx.byExact.get(exactTitle(title));
   if (e) return { app: e, how: "exact" };
   const l = looseTitle(title);

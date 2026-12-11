@@ -68,28 +68,36 @@ export function parseFlight(text: unknown): FlightRow[] {
 // just contain "$1f" placeholders. This returns every object row with its
 // references substituted, following the React Flight client's
 // parseModelString rules for the cases that carry data.
+//
+// A path can lead back into the row it's in, and through React elements: a
+// bundle page sends an item once and lists it again in its other tiers as
+// "$f:props:children:…:tiers:0:bundleItems:4". So paths are walked on the
+// undecoded rows (an element is ["$", type, key, props] there), and each
+// undecoded object is decoded once: every reference to it gives the same one.
 // Returns untyped JSON objects/arrays (Humble's page data).
+const ELEMENT_FIELDS: Record<string, number> = { type: 1, key: 2, props: 3 };
+const REFERENCE = /^\$[@L]?([0-9a-f]+)(?::(.+))?$/; // plain / promise / lazy reference, optional path
+
 export function resolvedFlightData(text: unknown): any[] {
   const rows = parseFlight(text);
-  const byId = new Map<string, any>(rows.map((r) => [r.id, r.value]));
-  const done = new Map<string, any>(); // row id -> resolved value (also breaks cycles)
+  const byId = new Map<string, FlightRow>(rows.map((r) => [r.id, r]));
+  const done = new Map<object, any>(); // undecoded object -> decoded (set before its fields are, so cycles end)
 
-  const resolveRow = (id: string): any => {
-    if (done.has(id)) return done.get(id);
-    if (!byId.has(id)) return null;
-    const raw = byId.get(id);
-    // Placeholder first, so a cycle resolves to the same (in-progress) object.
-    const holder: any = Array.isArray(raw) ? [] : raw && typeof raw === "object" ? {} : undefined;
-    if (holder === undefined) {
-      const v = resolveValue(raw, 0);
-      done.set(id, v);
-      return v;
+  /** The undecoded value a reference points at (undefined: nothing there). */
+  const lookup = (id: string, path: string | undefined, hops = 0): any => {
+    let v: any = byId.get(id)?.value;
+    for (const seg of path ? path.split(":") : []) {
+      v = follow(v, hops);
+      if (!v || typeof v !== "object") return undefined;
+      if (Array.isArray(v) && v[0] === "$" && seg in ELEMENT_FIELDS) v = v[ELEMENT_FIELDS[seg]];
+      else v = Object.hasOwn(v, seg) ? v[seg] : undefined;
     }
-    done.set(id, holder);
-    const v = resolveValue(raw, 0);
-    if (Array.isArray(holder)) holder.push(...v);
-    else Object.assign(holder, v);
-    return holder;
+    return v;
+  };
+  /** A reference met on the way along a path: what it points at. */
+  const follow = (v: any, hops: number): any => {
+    const m = typeof v === "string" && hops < 50 ? REFERENCE.exec(v) : null;
+    return m ? follow(lookup(m[1], m[2], hops + 1), hops + 1) : v;
   };
 
   const resolveString = (s: string, depth: number): any => {
@@ -98,30 +106,26 @@ export function resolvedFlightData(text: unknown): any[] {
     if (s.startsWith("$$")) return s.slice(1); // escaped literal "$"
     if (s.startsWith("$D")) return s.slice(2); // date (ISO string)
     if (s === "$NaN" || s === "$Infinity" || s === "$-Infinity" || s === "$-0") return s;
-    let m = /^\$[@L]?([0-9a-f]+)(?::(.+))?$/.exec(s); // plain / promise / lazy reference, optional path
-    if (!m) {
-      m = /^\$[QW]([0-9a-f]+)$/.exec(s); // Map / Set: the row holds an entries / values array
-      if (m) return resolveRow(m[1]);
-      return s; // other tags ($S symbol, $F server ref, $K formdata…) carry no data we need
-    }
-    let v = resolveRow(m[1]);
-    if (m[2]) for (const seg of m[2].split(":")) v = v == null ? null : v[seg];
-    return v;
+    const m = REFERENCE.exec(s) || /^\$[QW]([0-9a-f]+)$/.exec(s); // (Q / W: Map / Set, the row holds an entries / values array)
+    if (!m) return s; // other tags ($S symbol, $F server ref, $K formdata…) carry no data we need
+    const row = byId.get(m[1]);
+    if (!m[2] && row?.tag === "T") return row.value; // a text row is literal, even if it starts with "$"
+    return resolveValue(lookup(m[1], m[2]), depth + 1) ?? null;
   };
 
   function resolveValue(v: any, depth: number): any {
-    if (depth > 200) return v;
+    if (depth > 500) return null; // only a runaway chain gets this deep
     if (typeof v === "string") return resolveString(v, depth);
-    if (Array.isArray(v)) return v.map((x) => resolveValue(x, depth + 1));
-    if (v && typeof v === "object") {
-      const out: Record<string, any> = {};
-      for (const [k, x] of Object.entries(v)) out[k] = resolveValue(x, depth + 1);
-      return out;
-    }
-    return v;
+    if (!v || typeof v !== "object") return v;
+    if (done.has(v)) return done.get(v);
+    const out: any = Array.isArray(v) ? [] : {};
+    done.set(v, out);
+    if (Array.isArray(v)) for (const x of v) out.push(resolveValue(x, depth + 1));
+    else for (const [k, x] of Object.entries(v)) out[k] = resolveValue(x, depth + 1);
+    return out;
   }
 
-  return rows.map((r) => resolveRow(r.id)).filter((v) => v && typeof v === "object");
+  return rows.map((r) => (r.tag === "T" ? null : resolveValue(r.value, 0))).filter((v) => v && typeof v === "object");
 }
 
 // Just the JSON data (rows with object/array values), for shape-searching

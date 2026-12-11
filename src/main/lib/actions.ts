@@ -94,6 +94,8 @@ export const argNames = (requestBody: unknown): string[] =>
 export class ActionRegistry {
   data: ActionsFile;
   timer: ReturnType<typeof setTimeout> | null;
+  /** ids the server turned down this run: not taken back from a page still running the old build */
+  private retired = new Set<string>();
 
   constructor() {
     this.data = { actions: {} };
@@ -107,7 +109,7 @@ export class ActionRegistry {
 
   // entry: a captured response from the injected script ({ action, requestBody, url })
   note(entry: any, pageUrl: string | null | undefined, when: string = new Date().toISOString()): void {
-    if (!entry?.action) return;
+    if (!entry?.action || this.retired.has(entry.action)) return;
     const args = argNames(entry.requestBody);
     let page = "";
     try {
@@ -155,10 +157,25 @@ export class ActionRegistry {
     return best;
   }
 
-  // An id the server no longer knows (Humble redeployed): drop it.
-  forget(id: string): void {
-    delete this.data.actions[id];
+  // An id the server no longer knows (Humble redeployed): drop it, and the
+  // older ids of the same action with it. Those are from builds before it, so
+  // falling back to one would only fail again.
+  retire(id: string): void {
+    this.retired.add(id);
+    const gone = this.data.actions[id];
+    if (!gone) return; // another request already did
+    const args = gone.args.join();
+    for (const [other, a] of Object.entries(this.data.actions)) {
+      const same = (!!gone.name && a.name === gone.name) || (!!args && a.args.join() === args);
+      if (other !== id && !(same && a.lastSeen <= gone.lastSeen)) continue;
+      this.retired.add(other);
+      delete this.data.actions[other];
+    }
     this.save();
+  }
+
+  isRetired(id: string): boolean {
+    return this.retired.has(id);
   }
 
   // An action found by scanning the site's scripts and verified by calling it.

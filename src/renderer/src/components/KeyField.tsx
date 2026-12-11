@@ -152,13 +152,13 @@ export function KeyField({ k }: { k: KeyEntry }) {
       k.platformRedeemed ? (
         <span key="r" className="redeemed-ok">
           ✓ Redeemed{k.platformRedeemed.platform ? ` on ${k.platformRedeemed.platform}` : ""} · {formatDate(k.platformRedeemed.at)}{" "}
-          <a title="Mark as not redeemed" onClick={() => setRedeemed(k.id, false)}>
+          <a title="Mark as not redeemed" onClick={() => setRedeemed([k], false)}>
             undo
           </a>
         </span>
       ) : (
         <span key="r">
-          <a title="Record that you've activated this key yourself" onClick={() => setRedeemed(k.id, true, p.name || null)}>
+          <a title="Record that you've activated this key yourself" onClick={() => setRedeemed([{ id: k.id, platform: p.name || null }], true)}>
             Mark as redeemed
           </a>
         </span>

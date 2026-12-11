@@ -2,8 +2,11 @@
 // current bundle, whether it's already yours (in your Humble library, or on
 // your Steam account), on someone's Steam wishlist, or new to you.
 //
-// Humble's store data has no Steam app ids, so everything matches by title,
-// exactly or likely (edition words dropped), as for wishlists (wishlist.ts).
+// Games match by Steam app id where Humble gives one, else by title, exactly
+// or likely (edition words dropped), as for wishlists (wishlist.ts). Assets
+// sold again under another title are found by Humble's own ids, or by machine
+// name and wording (shared/store-match).
+import { matchStoreItem } from "@shared/store-match";
 import type { StoreBundle, StoreItem, WishlistGame, WishlistProfile } from "@shared/types";
 import { onAccountByTitle, type OnAccount, type SteamIndex } from "./steam";
 import { exactTitle, indexOwned, keyUse, looseTitle, matchesFor, type MatchHow, type OwnedMatch } from "./wishlist";
@@ -91,16 +94,19 @@ export function wishesFor(title: string, idx: WishIndex, me: string | null, appi
 /** Keys you gave away, or that expired or sold out, don't count as having the game. */
 const stillYours = (m: OwnedMatch) => !m.key || keyUse(m.key) !== "gone";
 
-export function itemInfo(item: StoreItem, own: ReturnType<typeof indexOwned>, steam: SteamIndex, wishes: WishIndex, me: string | null): ItemInfo {
-  const humble = matchesFor(own, 0, item.title).filter(stillYours);
-  const onSteam = onAccountByTitle(item.title, steam);
-  return { item, humble, steam: onSteam, wanted: wishesFor(item.title, wishes, me), owned: humble.length > 0 || !!onSteam };
+export function itemInfo(item: StoreItem, bundle: string, own: ReturnType<typeof indexOwned>, steam: SteamIndex, wishes: WishIndex, me: string | null): ItemInfo {
+  const byTitle = matchesFor(own, item.steamAppId || 0, item.title);
+  const seen = new Set(byTitle.map((m) => m.key || m.product));
+  const others = matchStoreItem(item, bundle, own.store).flatMap(({ it, how }): OwnedMatch[] => (seen.has(it.m.key || it.m.product) ? [] : [{ ...it.m, how }]));
+  const humble = [...byTitle, ...others].filter(stillYours);
+  const onSteam = onAccountByTitle(item.title, steam, item.steamAppId);
+  return { item, humble, steam: onSteam, wanted: wishesFor(item.title, wishes, me, item.steamAppId), owned: humble.length > 0 || !!onSteam };
 }
 
 export function bundleInfo(b: StoreBundle, own: ReturnType<typeof indexOwned>, steam: SteamIndex, wishes: WishIndex, me: string | null): BundleInfo {
   if (!b.items) {
     // only the first titles are known: count those, so the list isn't empty while pages load
-    const preview = b.preview.map((title, i) => itemInfo({ id: `p${i}`, title, tier: 0, delivery: [], platforms: [], msrp: null, image: null, steamRating: null }, own, steam, wishes, me));
+    const preview = b.preview.map((title, i) => itemInfo({ id: `p${i}`, title, tier: 0, delivery: [], platforms: [], msrp: null, image: null, steamRating: null }, b.title, own, steam, wishes, me));
     const owned = preview.filter((i) => i.owned).length;
     return {
       bundle: b,
@@ -113,7 +119,7 @@ export function bundleInfo(b: StoreBundle, own: ReturnType<typeof indexOwned>, s
       wantedByMe: preview.filter((i) => !i.owned && i.wanted.some((w) => w.mine)).length,
     };
   }
-  const items = b.items.map((it) => itemInfo(it, own, steam, wishes, me));
+  const items = b.items.map((it) => itemInfo(it, b.title, own, steam, wishes, me));
   const tierCount = Math.max(b.tiers.length, ...items.map((i) => i.item.tier + 1), 1);
   const tiers: TierInfo[] = [];
   const acc = { items: 0, owned: 0, fresh: 0, wanted: 0 };

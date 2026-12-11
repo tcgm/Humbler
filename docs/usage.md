@@ -44,7 +44,10 @@
      **"Did you redeem it?"** and remembers your answer
      (`data/redeemed.json`). The key then shows "✓ Redeemed on Steam", with
      undo, and **Revealed, not redeemed** filters to what's left. You can
-     also mark a key yourself.
+     also mark a key yourself, or several: select them (**Select all** on a
+     bundle or Choice page) and **Mark as redeemed**. It takes the revealed
+     ones that aren't marked yet and leaves them selected, so **Mark as not
+     redeemed** undoes it.
    - **Reveal** asks for two clicks, and that is deliberate: revealing claims
      the key to your account and removes the option to gift it. Select several
      and use **Reveal selected** to do them in a throttled batch. Bundle
@@ -258,7 +261,13 @@
    - Humbler reads Humble's public pages (`humblebundle.com/bundles` and
      each bundle's page, a second or so apart): at startup when older than
      12 hours, and with **Refresh** (bundle pages read in the last day are
-     kept). Matching is by title, exactly or likely (`~`).
+     kept). Games match by Steam app id when Humble gives one, else by
+     title, exactly or likely (`~`). Assets Humble sells again under another
+     title ("Cyber Warfare - SFX PACK", now "Cyber Warfare") count as yours
+     too: by Humble's own ids, by a key you have for that whole tier ("in
+     your tier key"), or as a likely match (`~`) on the machine name or the
+     same words in another order. Point at the mark to see what it matched.
+     Other volumes, engines (Unity / Unreal) and makers aren't matched.
    - The Humble pane's own green marking (Settings → mark owned items) now
      marks games on your Steam account too.
    - The same marks show everywhere else a game does: **✓ on your Steam

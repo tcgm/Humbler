@@ -14,8 +14,11 @@ library page uses (`src/main/lib/library-v2.ts`), run from inside your logged-in
 - **The action id is a build hash that changes with every Humble deploy.**
   Humbler never hardcodes it. `src/main/lib/actions.ts` records every action the site
   calls, keyed by its argument names, and Sync uses the newest action that
-  takes `limit`/`page`/`sort`/`query`. If Sync says it hasn't seen the
-  action, open your library on the right once.
+  takes `limit`/`page`/`sort`/`query`. When Humble no longer knows an id
+  (HTTP 404 or 409), every older id of that action is dropped too, and the
+  new one is looked up by function name (`filterUserLibrary`) in the scripts
+  of a freshly fetched library page. Reveals and download links recover the
+  same way, from the item's page.
 - Sync asks for 100 items per page, falls back if Humble caps the size, and
   stops with an error if paging repeats items. Plain **Sync** stops once it
   reaches items already synced (newest first). **Full refresh** fetches

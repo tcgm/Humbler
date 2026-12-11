@@ -362,6 +362,13 @@ export interface StoreItem {
   steamRating: number | null;
   /** Humble has run out of keys for it */
   outOfKeys?: boolean;
+  /** Humble's machine name for it, in this bundle */
+  machineName?: string | null;
+  /** what it's delivered as: the machine names its library items will have (one key can cover a whole tier) */
+  skus?: string[];
+  steamAppId?: number | null;
+  /** who made it */
+  maker?: string | null;
 }
 
 export interface StoreTier {
